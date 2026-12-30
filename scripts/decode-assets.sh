@@ -10,3 +10,11 @@ for f in assets-b64/*.b64; do
   base64 -d "$f" > "$out"
   echo "decoded $out"
 done
+# Large assets are split into .b64.partNN chunks (upload size limits).
+for first in assets-b64/*.b64.part00; do
+  [ -e "$first" ] || continue
+  base="${first%.part00}"
+  out="app/src/main/assets/media/$(basename "$base" .b64)"
+  cat "$base".part* | base64 -d > "$out"
+  echo "decoded $out (from parts)"
+done
