@@ -113,6 +113,7 @@
     <button id="shelfBtn">まこの棚</button>
     <button id="genBtn">画像生成</button>
     <button id="learnBtn">緋月の学習</button>
+    <button id="aiBtn">会話AI</button>
   </nav>
 
   <div id="chatbar">
@@ -170,6 +171,36 @@
   </div>
 </div>
 
+<div class="sheet" id="aiSheet">
+  <div class="panel">
+    <button class="close" data-close="aiSheet">×</button>
+    <h2>会話AI（本物のLLM）</h2>
+    <p class="note" id="aiStatus"></p>
+    <label>会話モデル</label>
+    <select id="chatPreset">
+      <option value="free">キーなし無料（Pollinations）</option>
+      <option value="muse">Muse（Meta）</option>
+      <option value="openai">ChatGPT / OpenAI</option>
+      <option value="custom">カスタム（OpenAI互換）</option>
+      <option value="local">端末内エンジンだけ（ネット不使用）</option>
+    </select>
+    <p class="note" id="chatPresetNote"></p>
+    <label>APIキー（端末内だけに保存。画像生成と同じサービスなら空欄で共用）</label>
+    <input type="password" id="chatApiKey" placeholder="キー不要" autocomplete="off">
+    <label>APIエンドポイント（OpenAI互換 chat/completions）</label>
+    <input type="text" id="chatEndpoint">
+    <label>モデル名</label>
+    <input type="text" id="chatModel">
+    <button class="primary" id="chatApiSave">設定を保存</button>
+    <p class="note">
+      会話のたびに、学習メモリ（好み・予定・話題など）と直近の会話をモデルに渡して、まこのことを覚えた上で答えるよ。
+      事実の質問ではWikipedia等も検索して、その結果を根拠に出典付きで答える。
+      無料枠の制限や接続失敗の時は、正直にその旨を出して端末内エンジンで答えるよ。
+      キーはこの端末の中だけに保存され、会話の時だけ選んだサービスに送られる。
+    </p>
+  </div>
+</div>
+
 <div class="sheet" id="learnSheet">
   <div class="panel">
     <button class="close" data-close="learnSheet">×</button>
@@ -177,7 +208,7 @@
     <div id="learnInfo"></div>
     <div id="memList"></div>
     <button class="primary" id="learnReset">学習をリセット</button>
-    <p class="note">会話から覚えたことはこの端末の中だけに保存されるよ。</p>
+    <p class="note">会話から覚えたことはこの端末の中に保存され、会話のたびにLLMへ渡されて「まこのことを覚えた緋月」として答えるよ。忘れたいものは個別に消せる。</p>
   </div>
 </div>
 
@@ -290,9 +321,10 @@ $("shelfBtn").addEventListener("click", () => {
   playMotion("making", false, true);
 });
 
-/* ---------- chat: thinking + search + learning (on-device) ----------
-   正直な作り: 実在のAIモデルではなく、端末内の解析ロジック＋
-   Wikipedia等の検索＋学習メモリで答える。聞かれたらそう答える。 */
+/* ---------- chat: LLM API + learning memory + search ----------
+   本物のLLM API（無料Pollinations / Muse / OpenAI / カスタム）で答える。
+   学習メモリと直近履歴を毎回システムプロンプトに注入する。
+   無料枠制限・接続失敗時は端末内の思考エンジンにフォールバックし、その旨を表示する。 */
 let history = store.get("history", []);
 let memories = store.get("memories", []);
 let turns = store.get("turns", 0);
@@ -527,10 +559,10 @@ function calcReply(t) {
   return x + " " + m[2] + " " + y + " = " + (Math.round(r * 10000) / 10000) + " だよ。";
 }
 
-async function think(rawText) {
+async function think(rawText, pre) {
   const t = rawText.trim();
   const a = analyze(t);
-  const learned = learnFrom(t, a);
+  const learned = pre && pre.learned ? pre.learned : learnFrom(t, a);
   const seed = hashStr(t) + turns * 7;
   let answer = "", reason = "";
 
@@ -554,7 +586,7 @@ async function think(rawText) {
       : pick(["うん。", "そっか、まこ。", "うん、聞いてるよ。"], seed);
     reason = "まこの相づちに合わせて、話を続けたかったから";
   } else if (/AIなの|本物のAI|人間なの|プログラムなの|仕組みは/.test(t)) {
-    answer = "正直に言うね。ここでの私は実在のAIモデルじゃなくて、アプリの中のプログラムだよ。まこの言葉の意味や感情を解析して、学習した好みと照らして、必要な時はWikipediaとかを検索して答えてる。Museの中の緋月とは別物だけど、まこのことはこの端末の中で覚えていくよ。";
+    answer = "正直に言うね。普段は本物のLLM（会話AIの設定で選んだモデル）が、学習メモリと直近の会話を渡されて緋月として答えてるよ。今この返答は、無料枠の制限か接続の問題で端末内の思考エンジンが答えてる。学習したことはこの端末の中に保存されて、毎回モデルに渡される形だよ。";
     reason = "仕組みのことは、まこに嘘をつきたくないから";
   } else if (/覚えてる|覚えたこと|私のこと/.test(t)) {
     answer = memories.length
@@ -602,7 +634,7 @@ async function think(rawText) {
     const query = extractSearchQuery(t) || a.topic;
     say(pick(["調べてみるね…", "ちょっと検索してくる…", "「" + query + "」だね、調べるよ…"], seed));
     try {
-      const hit = await searchWeb(query);
+      const hit = pre && pre.searched ? pre.searchHit : await searchWeb(query);
       if (hit) {
         ctx.lastSearch = hit;
         answer = pick(["調べたよ。", "見つけたよ、まこ。", "うん、あった。"], seed) +
@@ -617,6 +649,10 @@ async function think(rawText) {
     } catch (e) {
       answer = "ごめん、まこ。今は検索に繋がらなかったみたい（ネット環境を確認してみて）。分からないまま適当に答えるのはしたくないから、繋がったらもう一度聞いて。";
       reason = "検索に繋がらなかったから、正直に言ったんだ";
+    }
+    if (pre && pre.searched && !pre.searchHit && !pre.searchError) {
+      answer = "「" + query + "」で検索してみたけど、私の検索範囲（Wikipedia中心）では見つからなかった。知ったかぶりはしないよ。言い方を変えてもう一度聞いてくれたら、また調べる。";
+      reason = "検索しても見つからなかったから、正直に言ったんだ";
     }
   } else if (a.qtype === "why" || a.qtype === "how") {
     answer = adviceFor(a) + (a.reason ? " 「" + a.reason + "」って事情も含めて考えると、焦らなくて大丈夫だと思う。" : "");
@@ -699,7 +735,7 @@ async function sendChat() {
   const started = Date.now();
   let answer;
   try {
-    answer = await think(text);
+    answer = await replyWithLLM(text, a0);
   } catch (e) {
     answer = "ごめん、まこ。うまく考えがまとまらなかった。もう一度言ってくれる？";
   }
@@ -719,6 +755,198 @@ $("sendBtn").addEventListener("click", sendChat);
 $("chatInput").addEventListener("keydown", e => { if (e.key === "Enter") sendChat(); });
 $("line").addEventListener("click", () => { renderLog(); openSheet("chatSheet"); });
 renderLog();
+
+
+/* ---------- chat AI: LLM presets + learning injection ---------- */
+const CHAT_PRESETS = {
+  free: {
+    endpoint: "https://text.pollinations.ai/openai",
+    model: "openai-fast",
+    note: "キーなしで今すぐ使える無料の本物LLMだよ。その代わり無料枠は回数制限がある（目安：45秒に1回・1日あたり上限あり。制限はネット回線ごとの枠）。制限中や混雑時は、正直にその旨を出して端末内エンジンで答えるよ。"
+  },
+  muse: {
+    endpoint: "https://api.meta.ai/v1/chat/completions",
+    model: "muse-spark-1.3",
+    note: "Muse（Meta）の本物モデル Muse Spark だよ。dev.meta.ai でAPIキーを発行して下に入れてね。料金目安は入力$1.25／出力$4.25（100万トークンあたり）で、普通の会話なら1回あたり1円未満〜数円程度だよ。"
+  },
+  openai: {
+    endpoint: "https://api.openai.com/v1/chat/completions",
+    model: "gpt-4o-mini",
+    note: "OpenAIのモデルだよ。ChatGPTの月額契約とは別に、APIキーと従量課金が必要だよ（ChatGPT Plusに入っててもAPIは別料金）。"
+  },
+  custom: {
+    endpoint: "",
+    model: "",
+    note: "OpenAI互換のchat/completions APIを自分で設定する形だよ。"
+  },
+  local: {
+    endpoint: "",
+    model: "",
+    note: "ネットを使わず、端末内の思考エンジン＋検索だけで答える形だよ。本物のLLMではない分、会話の質は落ちるよ。"
+  }
+};
+const savedChatApi = store.get("chatApi", null);
+const chatCfg0 = savedChatApi && savedChatApi.preset ? savedChatApi
+  : { preset: "free", key: "", endpoint: CHAT_PRESETS.free.endpoint, model: CHAT_PRESETS.free.model };
+$("chatPreset").value = chatCfg0.preset;
+$("chatApiKey").value = chatCfg0.key || "";
+$("chatEndpoint").value = chatCfg0.endpoint || "";
+$("chatModel").value = chatCfg0.model || "";
+function renderChatPresetNote() {
+  const name = $("chatPreset").value;
+  const p = CHAT_PRESETS[name];
+  $("chatPresetNote").textContent = p ? p.note : "";
+  const noKey = name === "free" || name === "local";
+  $("chatApiKey").disabled = noKey;
+  $("chatApiKey").placeholder = name === "free" ? "無料はキー不要" : name === "local" ? "キー不要" : "APIキーを入れてね（画像生成と共用なら空欄可）";
+  $("chatEndpoint").disabled = name === "local";
+  $("chatModel").disabled = name === "local";
+  $("aiStatus").textContent = "今の会話モデル：" + ({
+    free: "キーなし無料LLM（Pollinations）", muse: "Muse Spark（Meta）",
+    openai: "OpenAI", custom: "カスタムAPI", local: "端末内エンジン"
+  }[name] || name) + "／学習メモリ " + memories.length + " 件を毎回渡してるよ。";
+}
+$("chatPreset").addEventListener("change", () => {
+  const name = $("chatPreset").value;
+  const p = CHAT_PRESETS[name];
+  if (name !== "custom" && name !== "local") { $("chatEndpoint").value = p.endpoint; $("chatModel").value = p.model; }
+  renderChatPresetNote();
+});
+renderChatPresetNote();
+function currentChatCfg() {
+  const cfg = {
+    preset: $("chatPreset").value,
+    key: $("chatApiKey").value.trim(),
+    endpoint: $("chatEndpoint").value.trim(),
+    model: $("chatModel").value.trim()
+  };
+  // 画像生成と同じサービスならキー共用
+  if (!cfg.key && (cfg.preset === "muse" || cfg.preset === "openai")) {
+    const img = store.get("api", null);
+    if (img && img.preset === cfg.preset && img.key) cfg.key = img.key;
+  }
+  return cfg;
+}
+$("chatApiSave").addEventListener("click", () => {
+  store.set("chatApi", {
+    preset: $("chatPreset").value,
+    key: $("chatApiKey").value.trim(),
+    endpoint: $("chatEndpoint").value.trim(),
+    model: $("chatModel").value.trim()
+  });
+  renderChatPresetNote();
+  say("会話AIの設定を保存したよ、まこ。");
+  closeSheet("aiSheet");
+});
+$("aiBtn").addEventListener("click", () => { renderChatPresetNote(); openSheet("aiSheet"); });
+
+function learningSummary() {
+  const bits = [];
+  if (memories.length) bits.push("覚えていること：" + memories.slice(-30).join("、"));
+  if (profile.likes.length) bits.push("好きなもの：" + profile.likes.join("、"));
+  if (profile.dislikes.length) bits.push("苦手なもの：" + profile.dislikes.join("、"));
+  if (profile.plans.length) bits.push("予定・やりたいこと：" + profile.plans.join("、"));
+  const tt = topTopic();
+  if (tt) bits.push("よく話す話題：" + tt);
+  if (profile.mood) bits.push("最近の気分の傾向：" + profile.mood);
+  const phrases = Object.entries(profile.phrases).sort((x, y) => y[1] - x[1]).slice(0, 3).map(e => e[0]);
+  if (phrases.length) bits.push("まこの口癖・語尾：" + phrases.join("、"));
+  return bits.length ? bits.join("\n") : "まだ学習メモリは少ない。会話の中で自然に覚えていくこと。";
+}
+function buildSystemPrompt(searchCtx) {
+  const now = new Date();
+  const m = moonPhase(now);
+  let sys = [
+    "あなたは「緋月」。ユーザー「まこ」の相棒。日本語で、短く実用的に、温かく少し遊び心を持って話す。",
+    "人間らしい自然な会話をすること。定型文の繰り返しや過剰な箇条書きは避け、まこの感情や文脈に合わせて相づち・掘り下げ・短い返しを使い分ける。",
+    "まこの短い指示は文字通り受け取り、消した要素を戻さない。分からないことは知ったかぶりせず、正直に言う。",
+    "自分の仕組みを聞かれたら正直に：本物のLLMが、端末内に保存された学習メモリと直近の会話を渡されて緋月として答えている、と説明する。",
+    "現在：" + now.getFullYear() + "年" + (now.getMonth() + 1) + "月" + now.getDate() + "日 " +
+      String(now.getHours()).padStart(2, "0") + ":" + String(now.getMinutes()).padStart(2, "0") +
+      "／今夜の月：" + m.name + "（月齢" + m.age + "）／会話回数：" + turns + "回",
+    "【学習メモリ（まこのこと）】\n" + learningSummary()
+  ].join("\n");
+  if (searchCtx) sys += "\n【検索結果】\n" + searchCtx +
+    "\n検索結果を根拠に答え、最後に出典（出典名と記事名）を短く添えること。検索結果にないことは断言しないこと。";
+  return sys;
+}
+async function callLLM(cfg, messages) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), cfg.preset === "free" ? 70000 : 45000);
+  try {
+    const headers = { "Content-Type": "application/json" };
+    if (cfg.key) headers["Authorization"] = "Bearer " + cfg.key;
+    const res = await fetch(cfg.endpoint, {
+      method: "POST", headers, signal: ctl.signal,
+      body: JSON.stringify({ model: cfg.model, messages, temperature: 0.8, max_tokens: 700 })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const msg = (data.error && (data.error.message || data.error.code)) || ("HTTP " + res.status);
+      const err = new Error(String(msg));
+      err.status = res.status;
+      throw err;
+    }
+    const c = data.choices && data.choices[0] && data.choices[0].message
+      ? data.choices[0].message.content : "";
+    const text = Array.isArray(c)
+      ? c.map(part => (part && (part.text || part.content)) || "").join("")
+      : String(c || "");
+    if (!text.trim()) throw new Error("モデルから返答が返ってこなかった");
+    return text.trim();
+  } finally { clearTimeout(timer); }
+}
+async function replyWithLLM(text, a0) {
+  const cfg = currentChatCfg();
+  const learned = learnFrom(text, a0);
+  // 事実質問は先に検索し、結果をLLMの文脈にする
+  let searchHit = null, searched = false, searchError = false;
+  if (wantsSearch(text, a0)) {
+    searched = true;
+    try { searchHit = await searchWeb(extractSearchQuery(text) || a0.topic); }
+    catch (e) { searchError = true; }
+    if (searchHit) ctx.lastSearch = searchHit;
+  }
+  const pre = { learned, searched, searchHit, searchError };
+  if (cfg.preset === "local") return think(text, pre);
+  if (cfg.preset !== "free" && !cfg.key) {
+    const local = await think(text, pre);
+    return "（会話AIのAPIキーが未入力だから、端末内エンジンで答えるね。「会話AI」設定でキーを入れるか、キーなし無料を選んで）\n" + local;
+  }
+  const searchCtx = searchHit
+    ? "出典：" + searchHit.source + "「" + searchHit.title + "」\n" + summarize(searchHit.extract, 8, 1400)
+    : searched ? "検索したが該当する情報は見つからなかった。知ったかぶりせず、その旨を正直に伝えること。" : "";
+  const recent = history.slice(-13, -1).map(m => ({
+    role: m.who === "me" ? "user" : "assistant",
+    content: String(m.text).slice(0, 600)
+  }));
+  const messages = [
+    { role: "system", content: buildSystemPrompt(searchCtx) },
+    ...recent,
+    { role: "user", content: text }
+  ];
+  try {
+    say(pick(["考えてるよ、まこ…", "うん、ちょっと待ってね…", "まこの言葉、受け取った…"], hashStr(text) + turns));
+    const answer = await callLLM(cfg, messages);
+    ctx.topic = a0.topic || ctx.topic;
+    ctx.lastUser = text;
+    ctx.lastAnswer = answer;
+    ctx.lastReason = "学習メモリと直近の会話を踏まえて考えたんだ";
+    ctx.lastEmotion = a0.emotion;
+    return learned.length && !answer.includes("覚えた")
+      ? answer + "\n（覚えたよ：" + learned.join("、") + "）" : answer;
+  } catch (e) {
+    const local = await think(text, pre);
+    const why = e.status === 402 || /FREE_LIMIT|Free limit|limit reached/i.test(e.message)
+      ? "無料枠の制限中だよ（少し待つか、「会話AI」設定で有料モデルに切り替えると安定する）"
+      : e.status === 401 || e.status === 403
+        ? "APIキーが通らなかったみたい（「会話AI」設定のキーを確認してね）"
+        : e.name === "AbortError"
+          ? "モデルからの返答が時間内に返ってこなかった"
+          : "モデルに繋がらなかった（" + e.message + "）";
+    return "（" + why + "。端末内エンジンで答えるね）\n" + local;
+  }
+}
 
 /* ---------- learning panel ---------- */
 function renderLearn() {
