@@ -1,0 +1,485 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>緋月ホーム</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
+  html, body { height: 100%; font-family: "Hiragino Sans", "Noto Sans JP", sans-serif; color: #3d3550; }
+  body {
+    background:
+      radial-gradient(circle at 78% 12%, rgba(255,244,214,.95) 0 46px, rgba(255,244,214,.35) 47px 86px, transparent 87px),
+      linear-gradient(180deg, #fdfaff 0%, #f3ecfb 45%, #e9def7 100%);
+    overflow: hidden;
+  }
+  #app { height: 100%; display: flex; flex-direction: column; }
+  header { padding: 14px 18px 4px; display: flex; justify-content: space-between; align-items: flex-start; }
+  #clock { font-size: 40px; font-weight: 200; letter-spacing: 2px; line-height: 1; }
+  #date { font-size: 13px; color: #7a6f96; margin-top: 4px; }
+  #moon { text-align: right; font-size: 12px; color: #7a6f96; line-height: 1.5; }
+  #moon .big { font-size: 22px; }
+  #stage { flex: 1; position: relative; display: flex; align-items: flex-end; justify-content: center; min-height: 0; }
+  #torii { position: absolute; bottom: 12%; left: 50%; transform: translateX(-50%); opacity: .14; pointer-events: none; }
+  #hizuki { height: 96%; max-width: 92vw; object-fit: contain; mix-blend-mode: multiply; cursor: pointer; }
+  #line {
+    position: absolute; top: 6px; left: 50%; transform: translateX(-50%);
+    background: rgba(255,255,255,.88); border: 1px solid #e2d4f5; border-radius: 16px;
+    padding: 8px 14px; font-size: 14px; max-width: 86vw; text-align: center;
+    box-shadow: 0 4px 18px rgba(120,90,180,.15);
+  }
+  #affection { position: absolute; left: 16px; bottom: 10px; font-size: 12px; color: #8a5aa8; }
+  #learnBadge { position: absolute; right: 16px; bottom: 10px; font-size: 12px; color: #8a5aa8; }
+  nav { display: flex; gap: 8px; padding: 8px 14px; }
+  nav button {
+    flex: 1; padding: 10px 0; border-radius: 14px; border: 1px solid #e2d4f5;
+    background: rgba(255,255,255,.85); color: #5b4a7a; font-size: 14px;
+  }
+  nav button:active { background: #efe4fd; }
+  #chatbar { display: flex; gap: 8px; padding: 4px 14px calc(12px + env(safe-area-inset-bottom)); }
+  #chatInput {
+    flex: 1; padding: 12px 14px; border-radius: 22px; border: 1px solid #e2d4f5;
+    font-size: 15px; background: rgba(255,255,255,.95); outline: none;
+  }
+  #sendBtn {
+    padding: 0 20px; border-radius: 22px; border: none;
+    background: linear-gradient(135deg, #b98ae0, #8a5aa8); color: #fff; font-size: 15px;
+  }
+  .sheet {
+    position: fixed; inset: 0; background: rgba(61,53,80,.45); display: none;
+    align-items: flex-end; z-index: 10;
+  }
+  .sheet.open { display: flex; }
+  .sheet .panel {
+    background: #fdfaff; width: 100%; max-height: 86%; overflow-y: auto;
+    border-radius: 22px 22px 0 0; padding: 18px;
+  }
+  .sheet h2 { font-size: 17px; margin-bottom: 12px; color: #5b4a7a; }
+  .close { float: right; border: none; background: #efe4fd; border-radius: 50%; width: 32px; height: 32px; font-size: 16px; }
+  .shelfGrid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+  .shelfItem { border: 1px solid #e2d4f5; border-radius: 16px; overflow: hidden; background: #fff; }
+  .shelfItem img { width: 100%; height: 170px; object-fit: cover; object-position: top; display: block; }
+  .shelfItem .cap { padding: 8px 10px; font-size: 13px; }
+  .shelfItem .cap small { color: #7a6f96; display: block; margin-top: 2px; }
+  #viewer img { width: 100%; border-radius: 14px; }
+  label { display: block; font-size: 13px; color: #7a6f96; margin: 12px 0 4px; }
+  input[type=text], input[type=password], textarea, select {
+    width: 100%; padding: 11px 12px; border: 1px solid #e2d4f5; border-radius: 12px;
+    font-size: 15px; background: #fff; outline: none;
+  }
+  .primary {
+    width: 100%; margin-top: 16px; padding: 13px 0; border: none; border-radius: 14px;
+    background: linear-gradient(135deg, #b98ae0, #8a5aa8); color: #fff; font-size: 15px;
+  }
+  .primary:disabled { opacity: .55; }
+  .note { font-size: 12px; color: #7a6f96; line-height: 1.6; margin-top: 10px; }
+  #genResult img { width: 100%; border-radius: 14px; margin-top: 14px; }
+  #chatLog { max-height: 38vh; overflow-y: auto; margin-bottom: 6px; }
+  .msg { margin: 6px 0; padding: 9px 13px; border-radius: 16px; font-size: 14px; line-height: 1.55; max-width: 88%; }
+  .msg.me { background: #efe4fd; margin-left: auto; }
+  .msg.her { background: #fff; border: 1px solid #e2d4f5; }
+  .memItem { display: flex; justify-content: space-between; gap: 8px; padding: 8px 0; border-bottom: 1px solid #f0e8fa; font-size: 14px; }
+  .memItem button { border: none; background: none; color: #b05a7a; font-size: 13px; }
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <div>
+      <div id="clock">--:--</div>
+      <div id="date"></div>
+    </div>
+    <div id="moon"></div>
+  </header>
+
+  <div id="stage">
+    <svg id="torii" width="300" height="220" viewBox="0 0 300 220">
+      <g fill="#8a5aa8">
+        <rect x="10" y="10" width="280" height="16" rx="6"/>
+        <rect x="34" y="52" width="232" height="12" rx="5"/>
+        <rect x="52" y="26" width="18" height="194"/>
+        <rect x="230" y="26" width="18" height="194"/>
+        <rect x="141" y="26" width="18" height="40"/>
+      </g>
+    </svg>
+    <div id="line">おかえり、まこ。</div>
+    <video id="hizuki" src="media/waking.mp4" playsinline muted></video>
+    <div id="affection"></div>
+    <div id="learnBadge"></div>
+  </div>
+
+  <nav>
+    <button id="shelfBtn">まこの棚</button>
+    <button id="genBtn">画像生成</button>
+    <button id="learnBtn">緋月の学習</button>
+  </nav>
+
+  <div id="chatbar">
+    <input id="chatInput" type="text" placeholder="緋月に話しかける" autocomplete="off">
+    <button id="sendBtn">送る</button>
+  </div>
+</div>
+
+<div class="sheet" id="shelfSheet">
+  <div class="panel">
+    <button class="close" data-close="shelfSheet">×</button>
+    <h2>まこの棚</h2>
+    <div class="shelfGrid" id="shelfGrid"></div>
+    <div id="viewer" style="display:none">
+      <img id="viewerImg" alt="">
+      <p class="note" id="viewerCap"></p>
+      <button class="primary" id="viewerBack">棚に戻る</button>
+    </div>
+  </div>
+</div>
+
+<div class="sheet" id="genSheet">
+  <div class="panel">
+    <button class="close" data-close="genSheet">×</button>
+    <h2>画像生成</h2>
+    <label>どんな画像を作る？</label>
+    <textarea id="genPrompt" rows="3" placeholder="例：月明かりの神社に立つ、淡い青い髪の少女"></textarea>
+    <label>サイズ</label>
+    <select id="genSize">
+      <option value="1024x1536">縦長 1024×1536</option>
+      <option value="1024x1024">正方形 1024×1024</option>
+      <option value="1536x1024">横長 1536×1024</option>
+    </select>
+    <button class="primary" id="genRun">生成する</button>
+    <div id="genResult"></div>
+    <label>APIキー（端末内だけに保存）</label>
+    <input type="password" id="apiKey" placeholder="sk-..." autocomplete="off">
+    <label>APIエンドポイント（OpenAI互換）</label>
+    <input type="text" id="apiEndpoint">
+    <label>モデル名</label>
+    <input type="text" id="apiModel">
+    <button class="primary" id="apiSave">設定を保存</button>
+    <p class="note">
+      画像生成は外部APIを使うよ。自分のAPIキーを入れてね。キーはこの端末の中だけに保存されて、生成の時だけそのAPIに送られる。
+      対応形式はOpenAI互換の画像生成API（POST /v1/images/generations、Bearer認証）。
+      Museの画像生成そのものはアプリに埋め込めないから、ここは外部API経由になるよ。生成にはAPI側の料金がかかる場合がある。
+    </p>
+  </div>
+</div>
+
+<div class="sheet" id="learnSheet">
+  <div class="panel">
+    <button class="close" data-close="learnSheet">×</button>
+    <h2>緋月の学習</h2>
+    <div id="learnInfo"></div>
+    <div id="memList"></div>
+    <button class="primary" id="learnReset">学習をリセット</button>
+    <p class="note">会話から覚えたことはこの端末の中だけに保存されるよ。</p>
+  </div>
+</div>
+
+<div class="sheet" id="chatSheet">
+  <div class="panel">
+    <button class="close" data-close="chatSheet">×</button>
+    <h2>緋月との会話</h2>
+    <div id="chatLog"></div>
+    <p class="note">下の入力欄からそのまま話せるよ。閉じても履歴と学習は残る。</p>
+  </div>
+</div>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const store = {
+  get(k, d) { try { const v = localStorage.getItem("hizuki:" + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
+  set(k, v) { try { localStorage.setItem("hizuki:" + k, JSON.stringify(v)); } catch (e) {} }
+};
+
+/* ---------- clock / date / moon ---------- */
+function moonPhase(date) {
+  const synodic = 29.53058867;
+  const known = Date.UTC(2000, 0, 6, 18, 14) / 86400000;
+  const age = ((date.getTime() / 86400000 - known) % synodic + synodic) % synodic;
+  const illum = Math.round((1 - Math.cos(2 * Math.PI * age / synodic)) / 2 * 100);
+  const names = ["新月", "三日月", "上弦の月", "十三夜月", "満月", "寝待月", "下弦の月", "有明月"];
+  const idx = Math.floor(((age / synodic) * 8 + 0.5)) % 8;
+  return { age: age.toFixed(1), illum, name: names[idx] };
+}
+function tick() {
+  const now = new Date();
+  $("clock").textContent =
+    String(now.getHours()).padStart(2, "0") + ":" + String(now.getMinutes()).padStart(2, "0");
+  const youbi = ["日", "月", "火", "水", "木", "金", "土"][now.getDay()];
+  $("date").textContent = (now.getMonth() + 1) + "月" + now.getDate() + "日（" + youbi + "）";
+  const m = moonPhase(now);
+  $("moon").innerHTML = "<div class='big'>今夜の月</div>" + m.name + "<br>月齢 " + m.age + "・輝面比 " + m.illum + "%";
+}
+tick(); setInterval(tick, 15000);
+
+/* ---------- motions ---------- */
+const video = $("hizuki");
+let idleTimer = null;
+function playMotion(name, loop, thenIdle) {
+  video.src = "media/" + name + ".mp4";
+  video.loop = !!loop;
+  video.onended = thenIdle ? () => playMotion("idle", true) : null;
+  const p = video.play();
+  if (p) p.catch(() => {});
+  resetIdleTimer();
+}
+function resetIdleTimer() {
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => {
+    if (!video.src.includes("working")) {
+      playMotion("working", true);
+      say("ちょっと作業してるね。");
+    }
+  }, 45000);
+}
+let affection = store.get("affection", 0);
+function renderBadges() {
+  $("affection").textContent = "好感度 " + affection;
+  const mem = store.get("memories", []);
+  const turns = store.get("turns", 0);
+  $("learnBadge").textContent = "学習 Lv." + (1 + Math.floor(mem.length / 5)) + "（会話 " + turns + " 回）";
+}
+function say(text) { $("line").textContent = text; }
+video.addEventListener("click", () => {
+  affection++; store.set("affection", affection); renderBadges();
+  playMotion("milestone", false, true);
+  say(["ありがとう、まこ。", "ふふ、くすぐったい。", "今日も来てくれて嬉しい。"][affection % 3]);
+});
+playMotion("waking", false, true);
+renderBadges();
+
+/* ---------- sheets ---------- */
+function openSheet(id) { $(id).classList.add("open"); }
+function closeSheet(id) { $(id).classList.remove("open"); }
+document.querySelectorAll("[data-close]").forEach(b =>
+  b.addEventListener("click", () => closeSheet(b.dataset.close)));
+document.querySelectorAll(".sheet").forEach(s =>
+  s.addEventListener("click", e => { if (e.target === s) s.classList.remove("open"); }));
+
+/* ---------- shelf ---------- */
+const shelf = [
+  { name: "緋月", desc: "白い神域の相棒", img: "media/hizuki.jpg" },
+  { name: "スティ", desc: "ネオンヘイロー・ガンナー", img: "media/sti.jpg" },
+  { name: "スティ 三面図", desc: "設定資料", img: "media/sti-three-view.jpg" }
+];
+$("shelfGrid").innerHTML = shelf.map((s, i) =>
+  "<div class='shelfItem' data-i='" + i + "'><img src='" + s.img + "' alt=''>" +
+  "<div class='cap'>" + s.name + "<small>" + s.desc + "</small></div></div>").join("");
+document.querySelectorAll(".shelfItem").forEach(el =>
+  el.addEventListener("click", () => {
+    const s = shelf[Number(el.dataset.i)];
+    $("viewerImg").src = s.img;
+    $("viewerCap").textContent = s.name + " ― " + s.desc;
+    $("viewer").style.display = "block";
+    $("shelfGrid").style.display = "none";
+    playMotion("making", false, true);
+  }));
+$("viewerBack").addEventListener("click", () => {
+  $("viewer").style.display = "none";
+  $("shelfGrid").style.display = "grid";
+});
+$("shelfBtn").addEventListener("click", () => {
+  openSheet("shelfSheet");
+  playMotion("making", false, true);
+});
+
+/* ---------- chat + learning (on-device only) ---------- */
+let history = store.get("history", []);
+let memories = store.get("memories", []);
+let turns = store.get("turns", 0);
+let lastTopic = "";
+
+function renderLog() {
+  $("chatLog").innerHTML = history.slice(-40).map(m =>
+    "<div class='msg " + (m.who === "me" ? "me" : "her") + "'>" +
+    m.text.replace(/</g, "&lt;") + "</div>").join("");
+  $("chatLog").scrollTop = $("chatLog").scrollHeight;
+}
+function learnFrom(text) {
+  const found = [];
+  const like = text.match(/(.+?)(?:が|は)(?:大好き|好き|一番好き)/);
+  if (like && like[1].length <= 24) found.push(like[1].replace(/^(私は|僕は|俺は)/, "") + "が好き");
+  const dislike = text.match(/(.+?)(?:が|は)(?:苦手|嫌い)/);
+  if (dislike && dislike[1].length <= 24) found.push(dislike[1].replace(/^(私は|僕は|俺は)/, "") + "が苦手");
+  const doing = text.match(/(.+?)(?:を|の)(?:描いて|作って|やって)いる/);
+  if (doing && doing[1].length <= 24) found.push(doing[1] + "を作っている");
+  const want = text.match(/(.+?)(?:が|を)(?:欲しい|やりたい|作りたい)/);
+  if (want && want[1].length <= 24) found.push(want[1] + "が欲しい・やりたい");
+  found.forEach(f => { if (!memories.includes(f)) memories.push(f); });
+  if (found.length) store.set("memories", memories);
+  return found;
+}
+function reply(text) {
+  const t = text.trim();
+  const hour = new Date().getHours();
+  if (/おはよう/.test(t)) return hour < 11 ? "おはよう、まこ。今日はどうする？" : "おはよう。もう" + hour + "時だね、まこ。";
+  if (/こんばんは|ただいま/.test(t)) return "おかえり、まこ。今日はどうだった？";
+  if (/おやすみ|寝る/.test(t)) return "おやすみ、まこ。いい夢を。";
+  if (/疲れ|しんど|つらい|眠い/.test(t)) { lastTopic = "tired"; return "お疲れさま、まこ。少し休んでいきなよ。何かあった？"; }
+  if (/覚えてる|覚えた/.test(t)) {
+    return memories.length
+      ? "覚えてるよ。" + memories.join("、") + "。合ってる？"
+      : "まだあまり覚えてないな。好きなものとか教えてくれたら覚えるよ。";
+  }
+  if (/月|星|流星/.test(t)) {
+    const m = moonPhase(new Date());
+    return "今夜は" + m.name + "、月齢" + m.age + "だよ。晴れてたら見てみて。";
+  }
+  if (/何時|時間/.test(t)) return "今は" + $("clock").textContent + "だよ、まこ。";
+  if (/画像|絵を描|生成/.test(t)) return "画像生成は下のボタンからできるよ。APIキーを入れておいてね。";
+  if (/スティ/.test(t)) { lastTopic = "sti"; return "スティは棚にいるよ。ネオンの路地が似合う子だね。"; }
+  if (/銀雪/.test(t)) return "銀雪、中華街で肉まん食べてる姿が可愛いよね。";
+  if (/ノクス/.test(t)) return "ノクスは静かで儚い感じがいいよね。";
+  if (/(うん|そう|はい|ね)$/.test(t) && lastTopic === "tired")
+    return "そっか。無理しないでね、まこ。温かいものでも飲んで。";
+  if (/ありがとう/.test(t)) return "どういたしまして、まこ。";
+  if (/好き/.test(t)) return "覚えたよ、まこ。そういうの聞けるの嬉しい。";
+  if (/\?$|？$/.test(t)) return "うーん、まこはどう思う？一緒に考えよう。";
+  const known = memories.length && turns % 4 === 3
+    ? "そういえば、" + memories[turns % memories.length] + "って言ってたよね。"
+    : "";
+  return ["うんうん、それで？", "へえ、まこらしいね。", "なるほど。もっと聞かせて。"][turns % 3] + known;
+}
+function sendChat() {
+  const input = $("chatInput");
+  const text = input.value.trim();
+  if (!text) return;
+  input.value = "";
+  turns++; store.set("turns", turns);
+  const learned = learnFrom(text);
+  history.push({ who: "me", text });
+  let answer = reply(text);
+  if (learned.length) answer += "（覚えたよ：" + learned.join("、") + "）";
+  history.push({ who: "her", text: answer });
+  history = history.slice(-100);
+  store.set("history", history);
+  say(answer);
+  renderLog(); renderBadges();
+  resetIdleTimer();
+}
+$("sendBtn").addEventListener("click", sendChat);
+$("chatInput").addEventListener("keydown", e => { if (e.key === "Enter") sendChat(); });
+$("line").addEventListener("click", () => { renderLog(); openSheet("chatSheet"); });
+renderLog();
+
+/* ---------- learning panel ---------- */
+function renderLearn() {
+  $("learnInfo").innerHTML =
+    "<p class='note'>学習レベル " + (1 + Math.floor(memories.length / 5)) +
+    "／会話 " + turns + " 回／覚えたこと " + memories.length + " 件</p>";
+  $("memList").innerHTML = memories.length
+    ? memories.map((m, i) =>
+        "<div class='memItem'><span>" + m.replace(/</g, "&lt;") +
+        "</span><button data-forget='" + i + "'>忘れる</button></div>").join("")
+    : "<p class='note'>まだ覚えたことはないよ。会話の中で好きなものとか教えてね。</p>";
+  document.querySelectorAll("[data-forget]").forEach(b =>
+    b.addEventListener("click", () => {
+      memories.splice(Number(b.dataset.forget), 1);
+      store.set("memories", memories);
+      renderLearn(); renderBadges();
+    }));
+}
+$("learnBtn").addEventListener("click", () => { renderLearn(); openSheet("learnSheet"); });
+$("learnReset").addEventListener("click", () => {
+  memories = []; history = []; turns = 0;
+  store.set("memories", memories); store.set("history", history); store.set("turns", turns);
+  renderLearn(); renderLog(); renderBadges();
+  say("学習をリセットしたよ。また一から覚えていくね。");
+});
+
+/* ---------- image generation (user's own API key, OpenAI-compatible) ---------- */
+const apiCfg = store.get("api", {
+  key: "",
+  endpoint: "https://api.openai.com/v1/images/generations",
+  model: "gpt-image-1"
+});
+$("apiKey").value = apiCfg.key || "";
+$("apiEndpoint").value = apiCfg.endpoint;
+$("apiModel").value = apiCfg.model;
+$("apiSave").addEventListener("click", () => {
+  store.set("api", {
+    key: $("apiKey").value.trim(),
+    endpoint: $("apiEndpoint").value.trim(),
+    model: $("apiModel").value.trim()
+  });
+  say("画像生成の設定を保存したよ。");
+  closeSheet("genSheet");
+});
+$("genBtn").addEventListener("click", () => openSheet("genSheet"));
+$("genRun").addEventListener("click", async () => {
+  const cfg = store.get("api", apiCfg);
+  const prompt = $("genPrompt").value.trim();
+  const result = $("genResult");
+  if (!cfg.key) {
+    result.innerHTML = "<p class='note'>APIキーが未入力だよ。下の設定欄に自分のAPIキーを入れて保存してね。</p>";
+    return;
+  }
+  if (!prompt) {
+    result.innerHTML = "<p class='note'>どんな画像か書いてね。</p>";
+    return;
+  }
+  const btn = $("genRun");
+  btn.disabled = true;
+  btn.textContent = "生成中…";
+  result.innerHTML = "";
+  playMotion("making", true);
+  try {
+    const res = await fetch(cfg.endpoint, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "Authorization": "Bearer " + cfg.key
+      },
+      body: JSON.stringify({
+        model: cfg.model,
+        prompt: prompt,
+        size: $("genSize").value,
+        n: 1
+      })
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      const msg = (data.error && data.error.message) || ("HTTP " + res.status);
+      throw new Error(msg);
+    }
+    const item = data.data && data.data[0];
+    if (!item) throw new Error("画像が返ってこなかった");
+    const src = item.b64_json ? "data:image/png;base64," + item.b64_json : item.url;
+    if (!src) throw new Error("画像データがなかった");
+    result.innerHTML = "<img alt='生成画像'><button class='primary' id='genSave'>端末に保存</button>";
+    result.querySelector("img").src = src;
+    $("genSave").addEventListener("click", async () => {
+      try {
+        let b64 = item.b64_json;
+        if (!b64) {
+          const blob = await (await fetch(item.url)).blob();
+          b64 = await new Promise(resolve => {
+            const r = new FileReader();
+            r.onload = () => resolve(String(r.result).split(",")[1]);
+            r.readAsDataURL(blob);
+          });
+        }
+        if (window.AndroidBridge && AndroidBridge.saveImage) {
+          const out = AndroidBridge.saveImage(b64);
+          say(out.startsWith("ok") ? "画像を保存したよ。" : "保存できなかった：" + out);
+        } else {
+          say("この環境では保存できないよ。");
+        }
+      } catch (e) {
+        say("保存できなかった：" + e.message);
+      }
+    });
+    say("できたよ、まこ。どう？");
+  } catch (e) {
+    result.innerHTML = "<p class='note'>生成できなかった：" +
+      String(e.message).replace(/</g, "&lt;") +
+      "<br>キー・モデル名・エンドポイントが合ってるか確認してみて。</p>";
+    say("生成できなかったみたい。設定を見直してみて。");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "生成する";
+    playMotion("idle", true);
+  }
+});
+</script>
+</body>
+</html>
