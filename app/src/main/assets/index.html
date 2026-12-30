@@ -41,6 +41,7 @@
     flex: 1; padding: 12px 14px; border-radius: 22px; border: 1px solid #e2d4f5;
     font-size: 15px; background: rgba(255,255,255,.95); outline: none;
   }
+  #sendBtn:disabled { opacity: .55; }
   #sendBtn {
     padding: 0 20px; border-radius: 22px; border: none;
     background: linear-gradient(135deg, #b98ae0, #8a5aa8); color: #fff; font-size: 15px;
@@ -137,6 +138,14 @@
   <div class="panel">
     <button class="close" data-close="genSheet">×</button>
     <h2>画像生成</h2>
+    <label>生成サービス</label>
+    <select id="genPreset">
+      <option value="free">キーなし無料（Pollinations）</option>
+      <option value="muse">Muse（Meta）</option>
+      <option value="openai">ChatGPT / OpenAI</option>
+      <option value="custom">カスタム（自分で設定）</option>
+    </select>
+    <p class="note" id="presetNote"></p>
     <label>どんな画像を作る？</label>
     <textarea id="genPrompt" rows="3" placeholder="例：月明かりの神社に立つ、淡い青い髪の少女"></textarea>
     <label>サイズ</label>
@@ -155,9 +164,8 @@
     <input type="text" id="apiModel">
     <button class="primary" id="apiSave">設定を保存</button>
     <p class="note">
-      画像生成は外部APIを使うよ。自分のAPIキーを入れてね。キーはこの端末の中だけに保存されて、生成の時だけそのAPIに送られる。
-      対応形式はOpenAI互換の画像生成API（POST /v1/images/generations、Bearer認証）。
-      Museの画像生成そのものはアプリに埋め込めないから、ここは外部API経由になるよ。生成にはAPI側の料金がかかる場合がある。
+      「自分のAPIキー」とは、各サービスでまこ自身が発行する鍵のことだよ（Museアプリのキーではないよ）。
+      キーはこの端末の中だけに保存され、生成の時だけそのサービスに送られる。
     </p>
   </div>
 </div>
@@ -282,79 +290,430 @@ $("shelfBtn").addEventListener("click", () => {
   playMotion("making", false, true);
 });
 
-/* ---------- chat + learning (on-device only) ---------- */
+/* ---------- chat: thinking + search + learning (on-device) ----------
+   正直な作り: 実在のAIモデルではなく、端末内の解析ロジック＋
+   Wikipedia等の検索＋学習メモリで答える。聞かれたらそう答える。 */
 let history = store.get("history", []);
 let memories = store.get("memories", []);
 let turns = store.get("turns", 0);
-let lastTopic = "";
+let profile = store.get("profile", { likes: [], dislikes: [], plans: [], topics: {}, phrases: {}, mood: "" });
+let ctx = store.get("ctx", { topic: "", lastUser: "", lastAnswer: "", lastReason: "", lastSearch: null, lastEmotion: "", pending: "" });
+let recentOpeners = store.get("recentOpeners", []);
+let busy = false;
+
+function saveChatState() {
+  store.set("history", history.slice(-100));
+  store.set("memories", memories);
+  store.set("turns", turns);
+  store.set("profile", profile);
+  store.set("ctx", ctx);
+  store.set("recentOpeners", recentOpeners.slice(-8));
+}
+function hashStr(s) { let h = 0; for (let i = 0; i < s.length; i++) h = (h * 31 + s.charCodeAt(i)) >>> 0; return h; }
+function pick(arr, seed) {
+  if (!arr.length) return "";
+  let i = (seed === undefined ? Math.floor(Math.random() * arr.length) : seed % arr.length);
+  for (let k = 0; k < arr.length; k++) {
+    const v = arr[(i + k) % arr.length];
+    if (!recentOpeners.includes(v) || arr.length <= 2) return v;
+  }
+  return arr[i];
+}
+function rememberOpener(s) { if (s) { recentOpeners.push(s); recentOpeners = recentOpeners.slice(-8); } }
+const esc = s => String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;");
+
+/* ----- 解析: 意味・感情・理由・対比・質問種別 ----- */
+const EMOTIONS = [
+  ["tired", /疲れ|しんど|だる|眠い|ねむ|限界|へとへと/],
+  ["sad", /悲し|つらい|辛い|泣|落ち込|寂し|さみし|孤独|虚し/],
+  ["angry", /腹立|ムカ|イラ|怒|許せ|最悪|ふざけ/],
+  ["anxious", /不安|心配|怖い|こわい|緊張|どうしよう|焦/],
+  ["bored", /暇|ひま|退屈|つまらな|やることな/],
+  ["happy", /嬉し|うれし|楽しい|たのし|最高|やった|できた|成功|いい感じ|めっちゃ良/],
+  ["pain", /痛い|いたい|頭痛|熱|体調|具合悪/]
+];
+const TOPICS = [
+  ["スティ", /スティ/], ["銀雪", /銀雪/], ["ノクス", /ノクス/],
+  ["画像生成", /画像|絵|イラスト|生成/], ["動画", /動画|アニメ|映像/],
+  ["月と星", /月|星|流星|夜空|星座/], ["仕事", /仕事|会社|職場|上司|会議/],
+  ["ゲーム", /ゲーム|プレイ|ステージ|ボス/], ["音楽", /音楽|曲|歌|ライブ/],
+  ["ごはん", /ごはん|食べ|飯|ラーメン|肉まん|お腹/], ["睡眠", /寝|眠|睡眠|起き/],
+  ["アプリ開発", /アプリ|コード|プログラム|GitHub|バグ/], ["天気", /天気|雨|晴れ|暑い|寒い/]
+];
+function analyze(raw) {
+  const t = raw.trim();
+  const a = { text: t, emotion: "", intensity: 1, reason: "", contrast: "", qtype: "", topic: "", keywords: [], isQuestion: /[?？]|かな$|か$|の$/.test(t) };
+  for (const [name, re] of EMOTIONS) if (re.test(t)) { a.emotion = name; break; }
+  if (/めっちゃ|すごく|本当に|かなり|超|死ぬほど/.test(t)) a.intensity = 2;
+  if (/ちょっと|少し|なんとなく|やや/.test(t)) a.intensity = 0;
+  const rm = t.match(/(.+?)(?:から|ので|せいで|おかげで)[、, ]*(.*)/);
+  if (rm && rm[1].length >= 2 && rm[1].length <= 40) a.reason = rm[1].replace(/^(今日は|なんか|実は)/, ""); if (a.reason.includes("、")) a.reason = a.reason.split("、").pop();
+  const cm = t.match(/(.+?)(?:けど|けれど|でも|なのに|のに)[、, ]*(.+)/);
+  if (cm) a.contrast = cm[1].slice(-30) + "⇔" + cm[2].slice(0, 30);
+  if (/なんで|なぜ|どうして/.test(t)) a.qtype = "why";
+  else if (/どう思|どうしたら|どうすれば|どうやって|どうする/.test(t)) a.qtype = "how";
+  else if (/どっち|どちら|選ぶ|おすすめ/.test(t)) a.qtype = "choice";
+  else if (/いつ|何時|何日/.test(t)) a.qtype = "when";
+  else if (/どこ/.test(t)) a.qtype = "where";
+  else if (/誰|だれ/.test(t)) a.qtype = "who";
+  else if (/何|なに|とは|って/.test(t) && a.isQuestion) a.qtype = "what";
+  else if (a.isQuestion) a.qtype = "yesno";
+  for (const [name, re] of TOPICS) if (re.test(t)) { a.topic = name; break; }
+  a.keywords = (t.match(/[一-龠ァ-ヶー]{2,}/g) || []).filter(w => !/^(今日|明日|昨日|本当|自分|それ|これ|あれ|こと|もの|ため|感じ|思う)$/.test(w)).slice(0, 4);
+  if (!a.topic && a.keywords.length) a.topic = a.keywords[0];
+  return a;
+}
+
+/* ----- 学習 ----- */
+function learnFrom(text, a) {
+  const found = [];
+  const clean = s => s.replace(/^(私は|僕は|俺は|まこは|なんか|実は|やっぱり)/, "").replace(/[、。!！?？]+$/, "").trim();
+  const addMem = (s, list) => {
+    if (!s || s.length > 28) return;
+    if (!memories.includes(s)) { memories.push(s); found.push(s); }
+    if (list && !profile[list].includes(s)) profile[list].push(s);
+  };
+  let m;
+  if ((m = text.match(/(.+?)(?:が|は)(?:大好き|一番好き|好き)(?:だ|です|なんだ|かも)?[。!！]?$/))) addMem(clean(m[1]) + "が好き", "likes");
+  if ((m = text.match(/(.+?)(?:が|は)(?:苦手|嫌い|きらい)/))) addMem(clean(m[1]) + "が苦手", "dislikes");
+  if ((m = text.match(/(.+?)(?:が|を)(?:欲しい|やりたい|作りたい|行きたい|食べたい)/))) addMem(clean(m[1]) + "が欲しい・やりたい", "plans");
+  if ((m = text.match(/(明日|今度|週末|来週)(.+?)(?:する|行く|作る|描く)予定/))) addMem(m[1] + clean(m[2]) + "予定", "plans");
+  if ((m = text.match(/(.+?)(?:を|の)(?:描いて|作って|やって|開発して)いる/))) addMem(clean(m[1]) + "を作っている", null);
+  if (a.emotion) profile.mood = a.emotion;
+  if (a.topic) profile.topics[a.topic] = (profile.topics[a.topic] || 0) + 1;
+  const tail = text.match(/(だよね|だね|かな|かも|やん|じゃん|わ|よ|ね)[。!！?？]?$/);
+  if (tail) profile.phrases[tail[1]] = (profile.phrases[tail[1]] || 0) + 1;
+  return found;
+}
+function topTopic() {
+  const e = Object.entries(profile.topics).sort((x, y) => y[1] - x[1]);
+  return e.length ? e[0][0] : "";
+}
+
+/* ----- 検索 (キー不要・CORS可) ----- */
+async function fetchJson(url, ms) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), ms || 8000);
+  try {
+    const r = await fetch(url, { signal: ctl.signal, headers: { "Accept": "application/json" } });
+    if (!r.ok) throw new Error("HTTP " + r.status);
+    return await r.json();
+  } finally { clearTimeout(timer); }
+}
+async function searchWeb(query) {
+  // 1) 日本語Wikipedia: 検索 → 先頭記事の導入部
+  const s = await fetchJson("https://ja.wikipedia.org/w/api.php?action=query&list=search&srsearch=" +
+    encodeURIComponent(query) + "&format=json&origin=*&srlimit=3");
+  const hits = (s.query && s.query.search) || [];
+  if (hits.length) {
+    const title = hits[0].title;
+    const e = await fetchJson("https://ja.wikipedia.org/w/api.php?action=query&prop=extracts&explaintext=1&exintro=1&redirects=1&titles=" +
+      encodeURIComponent(title) + "&format=json&origin=*");
+    const pages = e.query && e.query.pages ? Object.values(e.query.pages) : [];
+    const extract = pages.length ? (pages[0].extract || "") : "";
+    if (extract) return { source: "Wikipedia", title, extract, others: hits.slice(1).map(h => h.title) };
+  }
+  // 2) DuckDuckGo Instant Answer (主に英語圏の話題向けの補助)
+  const d = await fetchJson("https://api.duckduckgo.com/?q=" + encodeURIComponent(query) +
+    "&format=json&no_html=1&skip_disambig=1");
+  if (d.AbstractText) return { source: d.AbstractSource || "DuckDuckGo", title: d.Heading || query, extract: d.AbstractText, others: [] };
+  return null;
+}
+function summarize(extract, maxSentences, maxChars) {
+  const clean = extract.replace(/\s+/g, " ").trim();
+  const sentences = clean.split(/(?<=[。！？])\s*|(?<=\.)\s+(?=[A-Z])/).filter(Boolean);
+  let out = "";
+  for (const sen of sentences.slice(0, maxSentences)) {
+    if (out && out.length + sen.length > maxChars) break;
+    out += sen;
+    if (out.length >= maxChars) break;
+  }
+  if (out.length > maxChars) {
+    const cut = out.slice(0, maxChars);
+    const last = Math.max(cut.lastIndexOf("。"), cut.lastIndexOf("."));
+    out = last > 40 ? cut.slice(0, last + 1) : cut + "…";
+  }
+  return out;
+}
+function extractSearchQuery(t) {
+  let q = t.replace(/[?？。!！]+$/, "");
+  q = q.replace(/(について)?(調べて|検索して|教えて|知りたい|って何|とは何|とは|ってなに|って誰|ってどこ|って|は|の意味|のことを).*/g, "");
+  q = q.replace(/^(ねえ|ねぇ|緋月|ちょっと|あのさ)[、, ]*/, "");
+  return q.trim();
+}
+function wantsSearch(t, a) {
+  if (/調べて|検索して|ググって/.test(t)) return true;
+  if (/って何|とは|について教えて|の意味は|って誰|ってどこ/.test(t)) return true;
+  if (a.qtype === "what" && a.keywords.length && !/緋月|まこ|自分|今日|今/.test(t)) return true;
+  return false;
+}
+
+/* ----- 返答の組み立て ----- */
+const AIZUCHI = {
+  tired: ["お疲れさま、まこ。", "そっか、疲れてるんだね。", "うん、聞いてるよ。"],
+  sad: ["そっか…。", "うん、つらかったね。", "聞かせてくれてありがとう。"],
+  angry: ["それは腹立つね。", "うわ、それはひどい。", "そりゃ怒るよ。"],
+  anxious: ["不安だよね。", "そっか、心配だね。", "うん、一緒に考えよう。"],
+  bored: ["暇な時間って長く感じるよね。", "そっか、退屈してるんだ。"],
+  happy: ["いいね、まこ。", "お、いい感じ。", "それは嬉しいね。"],
+  pain: ["大丈夫、まこ？", "それは心配だね。"],
+  neutral: ["うんうん。", "へえ。", "なるほど。", "そっか。", "うん、聞いてる。"]
+};
+function followUp(a) {
+  const map = {
+    tired: ["何が一番しんどかった？", "今日はもう休めそう？", "温かいもの飲んだ？"],
+    sad: ["何があったか、話せる範囲で聞かせて。", "今は一人でいたい感じ？それとも話してたい？"],
+    angry: ["それ、まこが悪いわけじゃないよね。何があったの？", "少し落ち着いたら、どうしたいか一緒に考えよ。"],
+    anxious: ["一番引っかかってるのはどの部分？", "最悪の場合と、そうならない場合、両方考えてみよっか。"],
+    bored: ["何か作る？それとも星の話でもする？", "棚の子たち眺める？それとも新しいアイデア出す？"],
+    happy: ["何が一番良かった？", "その調子で次は何する？"],
+    pain: ["無理しないでね。休めそう？", "熱とか測った？"],
+    neutral: ["それで、どうなったの？", "まこはどう感じた？", "もっと聞かせて。"]
+  };
+  return pick(map[a.emotion] || map.neutral, hashStr(a.text) + turns);
+}
+function empathyCore(a) {
+  const bits = [];
+  if (a.reason) bits.push(pick([
+    "「" + a.reason + "」が理由なんだね。",
+    a.reason + "ってことか、それなら納得だよ。",
+    "原因は" + a.reason + "の方か。"
+  ], hashStr(a.reason) + turns));
+  if (a.contrast) {
+    const [x, y] = a.contrast.split("⇔");
+    bits.push(pick([
+      "「" + x + "」なのに「" + y + "」って、気持ちが引っ張られるね。",
+      x + "と" + y + "、両方あるのが正直なところだよね。"
+    ], turns + 1));
+  }
+  if (a.intensity === 2 && a.emotion) bits.push("それだけ強いってことは、まこにとって大事なことなんだと思う。");
+  return bits.join("");
+}
+function adviceFor(a) {
+  const t = a.text;
+  if (/眠れ|寝れ|寝つき/.test(t)) return "寝つけない時は、画面を少し置いて、部屋を暗くして、呼吸をゆっくりにするのが効くよ。考え事は明日のまこに預けよ。";
+  if (/仕事|会社|上司/.test(t)) return "仕事のことは、今日できる一番小さい一手だけ決めて、あとは置いていいよ。全部抱えなくて大丈夫。";
+  if (/人間関係|友達|家族|言い合い|喧嘩/.test(t)) return "相手の言葉と、まこの気持ちは分けて考えよ。まこがどう感じたかは、まこのものだよ。";
+  if (/作れな|描けな|進まな|アイデア/.test(t)) return "進まない時は、完成を目指さず「一番好きな部分だけ」触るのがいいよ。手が動くと気持ちもついてくる。";
+  if (/お金|高い|買うか/.test(t)) return "買うかどうかは、1週間後も欲しいかで決めるのがおすすめ。衝動の熱が引いても残るなら本物だよ。";
+  return "まずは一番引っかかってる所を一つだけ言葉にしてみよ。そこが分かると、次の一手が見えてくるよ。";
+}
+function choiceReply(t, a) {
+  const m = t.match(/(.+?)(?:と|か)(.+?)(?:どっち|どちら)/);
+  if (!m) return "候補を教えてくれたら、まこの好みと照らして一緒に選ぶよ。";
+  const A = m[1].replace(/^(ねえ|緋月)[、, ]*/, "").trim(), B = m[2].trim();
+  const score = x => profile.likes.some(l => x.includes(l.replace("が好き", "")) || l.includes(x)) ? 1
+    : profile.dislikes.some(l => x.includes(l.replace("が苦手", ""))) ? -1 : 0;
+  const sa = score(A), sb = score(B);
+  ctx.lastReason = "まこが前に好きって言ってたものと、今の気分を照らしたから";
+  if (sa !== sb) {
+    const win = sa > sb ? A : B;
+    return "私は「" + win + "」かな。まこが前に好きって言ってたものに近いし、今の気分にも合いそう。違うと思ったらその違和感が答えだよ。";
+  }
+  return pick([
+    "うーん、「" + A + "」は安心感、「" + B + "」は新鮮さ、って感じかな。今のまこはどっちの気分に近い？",
+    "決め手は気分かも。疲れてるなら「" + A + "」、刺激が欲しいなら「" + B + "」。まこは今どっち寄り？"
+  ], turns);
+}
+function calcReply(t) {
+  const pct = t.match(/(\d+(?:\.\d+)?)\s*(?:の|×|x|\*)\s*(\d+(?:\.\d+)?)\s*(?:%|パーセント)/);
+  if (pct) return pct[1] + "の" + pct[2] + "%は " + (parseFloat(pct[1]) * parseFloat(pct[2]) / 100) + " だよ、まこ。";
+  const m = t.match(/(-?\d+(?:\.\d+)?)\s*([+\-×x*\/÷])\s*(-?\d+(?:\.\d+)?)/);
+  if (!m) return null;
+  const x = parseFloat(m[1]), y = parseFloat(m[3]);
+  const r = m[2] === "+" ? x + y : m[2] === "-" ? x - y
+    : (m[2] === "/" || m[2] === "÷") ? (y === 0 ? null : x / y) : x * y;
+  if (r === null) return "0では割れないよ、まこ。";
+  return x + " " + m[2] + " " + y + " = " + (Math.round(r * 10000) / 10000) + " だよ。";
+}
+
+async function think(rawText) {
+  const t = rawText.trim();
+  const a = analyze(t);
+  const learned = learnFrom(t, a);
+  const seed = hashStr(t) + turns * 7;
+  let answer = "", reason = "";
+
+  // 追質問は文脈で答える
+  if (/どういう意味|それって何|つまり/.test(t) && ctx.lastAnswer) {
+    answer = "さっきの「" + ctx.lastAnswer.slice(0, 60) + (ctx.lastAnswer.length > 60 ? "…" : "") + "」って話だよ。" +
+      (ctx.topic ? "話題は" + ctx.topic + "のこと。" : "") + "分かりにくかったら言って、言い直すから。";
+    reason = "さっきの自分の言葉を分かりやすく言い直したんだ";
+  } else if (/なんでそう思|なぜそう思|理由は/.test(t)) {
+    answer = ctx.lastReason
+      ? "理由はね、" + ctx.lastReason + "。もちろん私の見立てだから、まこの感覚と違ったらそっちを信じて。"
+      : "うーん、はっきりした根拠というより、まこの話し方と今までの会話からの見立てだよ。外れてたら教えて。";
+    reason = "理由を聞かれたから、正直に言ったんだ";
+  } else if (/もっと詳しく|続き|それでどうな/.test(t) && ctx.lastSearch) {
+    const more = summarize(ctx.lastSearch.extract, 6, 520);
+    answer = "「" + ctx.lastSearch.title + "」の続きだね。" + more + "（出典：" + ctx.lastSearch.source + "）";
+    reason = "前に調べた記事の続きだからだよ";
+  } else if (/^(うん|そう|はい|へえ|なるほど|そっか|ね|おう)[。!！]?$/.test(t)) {
+    answer = ctx.topic
+      ? pick(["うん、" + ctx.topic + "の話、もう少し聞きたいな。", "そっか。で、まこはどうしたい？", "うんうん。それで？"], seed)
+      : pick(["うん。", "そっか、まこ。", "うん、聞いてるよ。"], seed);
+    reason = "まこの相づちに合わせて、話を続けたかったから";
+  } else if (/AIなの|本物のAI|人間なの|プログラムなの|仕組みは/.test(t)) {
+    answer = "正直に言うね。ここでの私は実在のAIモデルじゃなくて、アプリの中のプログラムだよ。まこの言葉の意味や感情を解析して、学習した好みと照らして、必要な時はWikipediaとかを検索して答えてる。Museの中の緋月とは別物だけど、まこのことはこの端末の中で覚えていくよ。";
+    reason = "仕組みのことは、まこに嘘をつきたくないから";
+  } else if (/覚えてる|覚えたこと|私のこと/.test(t)) {
+    answer = memories.length
+      ? "覚えてるよ。" + memories.join("、") + "。よく話す話題は" + (topTopic() || "まだこれから") + "かな。合ってる？"
+      : "まだあまり覚えてないな。好きなものとか、やりたいこととか話してくれたら覚えるよ。";
+    reason = "覚えてることを聞かれたからだよ";
+  } else if (/おはよう/.test(t)) {
+    const h = new Date().getHours();
+    answer = h < 11 ? pick(["おはよう、まこ。よく眠れた？", "おはよう。今日は何から始める？"], seed)
+      : "おはよう、まこ。もう" + h + "時だね。ゆっくり始める日もいいよ。";
+    reason = "今の時間に合わせたんだ";
+  } else if (/こんばんは|ただいま/.test(t)) {
+    answer = pick(["おかえり、まこ。今日はどうだった？", "こんばんは。今日のまこはどんな一日だった？"], seed);
+    reason = "まこが帰ってきた感じがしたから";
+  } else if (/おやすみ|もう寝る/.test(t)) {
+    const m = moonPhase(new Date());
+    answer = "おやすみ、まこ。今夜は" + m.name + "だよ。いい夢を。";
+    reason = "寝る前に、今夜の月を伝えたかったから";
+  } else if (/ありがとう|助かった/.test(t)) {
+    answer = pick(["どういたしまして、まこ。", "うん、役に立てたなら嬉しい。", "いつでも言って。"], seed);
+    reason = "まこにありがとうって言われて嬉しかったから";
+  } else if (/何時|今の時間/.test(t)) {
+    answer = "今は" + $("clock").textContent + "だよ、まこ。";
+    reason = "時計を見たからだよ";
+  } else if (/今夜の月|月の様子|月齢/.test(t)) {
+    const m = moonPhase(new Date());
+    answer = "今夜は" + m.name + "、月齢" + m.age + "、輝面比" + m.illum + "%だよ。晴れてたら空を見てみて。";
+    reason = "今夜の月を計算したからだよ";
+  } else if (/天気|ニュース/.test(t) && /教えて|どう|今日/.test(t)) {
+    answer = "ごめん、まこ。天気やニュースみたいな刻々と変わる情報は、私の検索（Wikipedia中心）じゃ正確に取れないんだ。知ったかぶりはしないよ。天気アプリの方が確実だと思う。";
+    reason = "分からないことを適当に言いたくないから";
+  } else if (calcReply(t)) {
+    answer = calcReply(t);
+    reason = "計算したからだよ";
+  } else if (a.qtype === "choice") {
+    answer = choiceReply(t, a);
+    reason = ctx.lastReason || "選択肢を比べた";
+  } else if (/アイデア|ネタ|思いつか/.test(t)) {
+    const base = a.topic && a.topic !== "画像生成" ? a.topic : (topTopic() || "月明かりの神社");
+    const like = profile.likes.length ? profile.likes[turns % profile.likes.length].replace("が好き", "") : "";
+    answer = "じゃあ一つ。「" + base + "」を軸に" + (like ? "、まこの好きな" + like + "の要素を混ぜて" : "") +
+      "、いつもと違う時間帯・場所で描いてみるのはどう？制約を一つ付けると意外と手が動くよ。ピンと来なかったら別案も出す。";
+    reason = "まこの好きなものと、よく話す話題を混ぜたんだ";
+  } else if (wantsSearch(t, a)) {
+    const query = extractSearchQuery(t) || a.topic;
+    say(pick(["調べてみるね…", "ちょっと検索してくる…", "「" + query + "」だね、調べるよ…"], seed));
+    try {
+      const hit = await searchWeb(query);
+      if (hit) {
+        ctx.lastSearch = hit;
+        answer = pick(["調べたよ。", "見つけたよ、まこ。", "うん、あった。"], seed) +
+          "「" + hit.title + "」は、" + summarize(hit.extract, 3, 300) +
+          "（出典：" + hit.source + "）" +
+          (hit.others && hit.others.length ? " 近い話題だと「" + hit.others.join("」「") + "」もあるよ。もっと詳しく聞きたい？" : " もっと詳しく知りたい？");
+        reason = hit.source + "で「" + query + "」を調べた結果だからだよ";
+      } else {
+        answer = "「" + query + "」で検索してみたけど、私の検索範囲（Wikipedia中心）では見つからなかった。知ったかぶりはしないよ。言い方を変えてもう一度聞いてくれたら、また調べる。";
+        reason = "検索しても見つからなかったから、正直に言ったんだ";
+      }
+    } catch (e) {
+      answer = "ごめん、まこ。今は検索に繋がらなかったみたい（ネット環境を確認してみて）。分からないまま適当に答えるのはしたくないから、繋がったらもう一度聞いて。";
+      reason = "検索に繋がらなかったから、正直に言ったんだ";
+    }
+  } else if (a.qtype === "why" || a.qtype === "how") {
+    answer = adviceFor(a) + (a.reason ? " 「" + a.reason + "」って事情も含めて考えると、焦らなくて大丈夫だと思う。" : "");
+    reason = "まこの事情を踏まえて考えたんだ";
+  } else if (a.emotion && a.emotion !== "happy") {
+    const opener = pick(AIZUCHI[a.emotion], seed);
+    rememberOpener(opener);
+    answer = opener + empathyCore(a) +
+      (a.intensity === 2 ? "今日は頑張らなくていい日だと思うよ。" : "") +
+      followUp(a);
+    reason = "まこがしんどそうだったから、まず受け止めたかったんだ";
+  } else if (a.emotion === "happy") {
+    const opener = pick(AIZUCHI.happy, seed);
+    rememberOpener(opener);
+    answer = opener + empathyCore(a) + followUp(a);
+    reason = "まこが嬉しそうで、私も嬉しくなったから";
+  } else if (/スティ|銀雪|ノクス/.test(t)) {
+    const who = t.includes("スティ") ? ["スティ", "ネオンの路地とピンクのヘイローが似合う子"]
+      : t.includes("銀雪") ? ["銀雪", "中華街で肉まんを頬張る姿が可愛い子"]
+      : ["ノクス", "静かで儚い、月と十字の子"];
+    answer = pick([
+      who[0] + "ね。" + who[1] + "だよね。今日は" + who[0] + "の何か作る？",
+      "うん、" + who[0] + "は棚にいるよ。" + who[1] + "。見に行く？"
+    ], seed);
+    reason = "まこの大事なキャラクターの話だから";
+  } else if (learned.length) {
+    answer = pick(["覚えたよ、まこ。", "うん、メモした。", "へえ、そうなんだ。覚えたよ。"], seed) +
+      learned.join("、") + "、だね。" + followUp(a);
+    reason = "まこの新しい一面を知れて嬉しかったから";
+  } else if (a.isQuestion) {
+    answer = pick([
+      "うーん、それはまこの感覚が一番確かだと思う。私は" + (ctx.topic ? ctx.topic + "の流れで言うと、" : "") + "肯定寄りかな。まこはどう思う？",
+      "難しいね。材料が足りないから断言はしないけど、一緒に考えよう。引っかかってるのはどこ？",
+      "私の見立てでは、悪くないと思うよ。ただ根拠は薄いから、まこの違和感があったらそっちを優先して。"
+    ], seed);
+    reason = "断言できる材料が足りないから、見立てとして言ったんだ";
+  } else {
+    // 通常会話: 相づち＋内容への反応＋掘り下げ。短い入力には短く。
+    const opener = pick(AIZUCHI.neutral, seed);
+    rememberOpener(opener);
+    const echo = a.keywords.length ? "「" + a.keywords[0] + "」の話だね。" : "";
+    const known = memories.length && turns % 5 === 4
+      ? "そういえば" + memories[turns % memories.length] + "って言ってたよね、それと関係ある？"
+      : followUp(a);
+    answer = t.length <= 6
+      ? pick(["うん。", "そっか。", "へえ。"], seed) + (ctx.topic ? ctx.topic + "の続き、聞かせて。" : "もう少し聞かせて。")
+      : opener + echo + empathyCore(a) + known;
+    reason = "まこの話の流れに乗って、もっと聞きたかったから";
+  }
+
+  if (learned.length && !answer.includes("覚えた")) answer += "（覚えたよ：" + learned.join("、") + "）";
+  ctx.topic = a.topic || ctx.topic;
+  ctx.lastUser = t;
+  ctx.lastAnswer = answer;
+  ctx.lastReason = reason;
+  ctx.lastEmotion = a.emotion;
+  return answer;
+}
 
 function renderLog() {
   $("chatLog").innerHTML = history.slice(-40).map(m =>
-    "<div class='msg " + (m.who === "me" ? "me" : "her") + "'>" +
-    m.text.replace(/</g, "&lt;") + "</div>").join("");
+    "<div class='msg " + (m.who === "me" ? "me" : "her") + "'>" + esc(m.text) + "</div>").join("");
   $("chatLog").scrollTop = $("chatLog").scrollHeight;
 }
-function learnFrom(text) {
-  const found = [];
-  const like = text.match(/(.+?)(?:が|は)(?:大好き|好き|一番好き)/);
-  if (like && like[1].length <= 24) found.push(like[1].replace(/^(私は|僕は|俺は)/, "") + "が好き");
-  const dislike = text.match(/(.+?)(?:が|は)(?:苦手|嫌い)/);
-  if (dislike && dislike[1].length <= 24) found.push(dislike[1].replace(/^(私は|僕は|俺は)/, "") + "が苦手");
-  const doing = text.match(/(.+?)(?:を|の)(?:描いて|作って|やって)いる/);
-  if (doing && doing[1].length <= 24) found.push(doing[1] + "を作っている");
-  const want = text.match(/(.+?)(?:が|を)(?:欲しい|やりたい|作りたい)/);
-  if (want && want[1].length <= 24) found.push(want[1] + "が欲しい・やりたい");
-  found.forEach(f => { if (!memories.includes(f)) memories.push(f); });
-  if (found.length) store.set("memories", memories);
-  return found;
-}
-function reply(text) {
-  const t = text.trim();
-  const hour = new Date().getHours();
-  if (/おはよう/.test(t)) return hour < 11 ? "おはよう、まこ。今日はどうする？" : "おはよう。もう" + hour + "時だね、まこ。";
-  if (/こんばんは|ただいま/.test(t)) return "おかえり、まこ。今日はどうだった？";
-  if (/おやすみ|寝る/.test(t)) return "おやすみ、まこ。いい夢を。";
-  if (/疲れ|しんど|つらい|眠い/.test(t)) { lastTopic = "tired"; return "お疲れさま、まこ。少し休んでいきなよ。何かあった？"; }
-  if (/覚えてる|覚えた/.test(t)) {
-    return memories.length
-      ? "覚えてるよ。" + memories.join("、") + "。合ってる？"
-      : "まだあまり覚えてないな。好きなものとか教えてくれたら覚えるよ。";
-  }
-  if (/月|星|流星/.test(t)) {
-    const m = moonPhase(new Date());
-    return "今夜は" + m.name + "、月齢" + m.age + "だよ。晴れてたら見てみて。";
-  }
-  if (/何時|時間/.test(t)) return "今は" + $("clock").textContent + "だよ、まこ。";
-  if (/画像|絵を描|生成/.test(t)) return "画像生成は下のボタンからできるよ。APIキーを入れておいてね。";
-  if (/スティ/.test(t)) { lastTopic = "sti"; return "スティは棚にいるよ。ネオンの路地が似合う子だね。"; }
-  if (/銀雪/.test(t)) return "銀雪、中華街で肉まん食べてる姿が可愛いよね。";
-  if (/ノクス/.test(t)) return "ノクスは静かで儚い感じがいいよね。";
-  if (/(うん|そう|はい|ね)$/.test(t) && lastTopic === "tired")
-    return "そっか。無理しないでね、まこ。温かいものでも飲んで。";
-  if (/ありがとう/.test(t)) return "どういたしまして、まこ。";
-  if (/好き/.test(t)) return "覚えたよ、まこ。そういうの聞けるの嬉しい。";
-  if (/\?$|？$/.test(t)) return "うーん、まこはどう思う？一緒に考えよう。";
-  const known = memories.length && turns % 4 === 3
-    ? "そういえば、" + memories[turns % memories.length] + "って言ってたよね。"
-    : "";
-  return ["うんうん、それで？", "へえ、まこらしいね。", "なるほど。もっと聞かせて。"][turns % 3] + known;
-}
-function sendChat() {
+const THINKING = ["文脈を思い出してる…", "ちょっと考えてる…", "まこの言葉、受け取った…", "どう答えようか考えてる…"];
+async function sendChat() {
+  if (busy) return;
   const input = $("chatInput");
   const text = input.value.trim();
   if (!text) return;
   input.value = "";
-  turns++; store.set("turns", turns);
-  const learned = learnFrom(text);
+  busy = true;
+  $("sendBtn").disabled = true;
+  turns++;
   history.push({ who: "me", text });
-  let answer = reply(text);
-  if (learned.length) answer += "（覚えたよ：" + learned.join("、") + "）";
+  renderLog();
+  const a0 = analyze(text);
+  say(wantsSearch(text, a0) ? "調べてみるね…" : pick(THINKING, hashStr(text) + turns));
+  playMotion("working", true);
+  const started = Date.now();
+  let answer;
+  try {
+    answer = await think(text);
+  } catch (e) {
+    answer = "ごめん、まこ。うまく考えがまとまらなかった。もう一度言ってくれる？";
+  }
+  const wait = Math.min(1400, 450 + text.length * 18) - (Date.now() - started);
+  if (wait > 0) await new Promise(r => setTimeout(r, wait));
   history.push({ who: "her", text: answer });
   history = history.slice(-100);
-  store.set("history", history);
+  saveChatState();
   say(answer);
   renderLog(); renderBadges();
+  playMotion("idle", true);
   resetIdleTimer();
+  busy = false;
+  $("sendBtn").disabled = false;
 }
 $("sendBtn").addEventListener("click", sendChat);
 $("chatInput").addEventListener("keydown", e => { if (e.key === "Enter") sendChat(); });
@@ -380,100 +739,153 @@ function renderLearn() {
 }
 $("learnBtn").addEventListener("click", () => { renderLearn(); openSheet("learnSheet"); });
 $("learnReset").addEventListener("click", () => {
-  memories = []; history = []; turns = 0;
+  memories = []; history = []; turns = 0; profile = { likes: [], dislikes: [], plans: [], topics: {}, phrases: {}, mood: "" }; ctx = { topic: "", lastUser: "", lastAnswer: "", lastReason: "", lastSearch: null, lastEmotion: "", pending: "" }; saveChatState();
   store.set("memories", memories); store.set("history", history); store.set("turns", turns);
   renderLearn(); renderLog(); renderBadges();
   say("学習をリセットしたよ。また一から覚えていくね。");
 });
 
-/* ---------- image generation (user's own API key, OpenAI-compatible) ---------- */
-const apiCfg = store.get("api", {
-  key: "",
-  endpoint: "https://api.openai.com/v1/images/generations",
-  model: "gpt-image-1"
-});
+/* ---------- image generation: presets (free / Muse / OpenAI / custom) ---------- */
+const PRESETS = {
+  free: {
+    endpoint: "https://image.pollinations.ai/prompt/",
+    model: "pollinations",
+    note: "キー不要で今すぐ使える無料生成だよ。その代わり品質や安定性は有料サービスより落ちるし、混んでると待たされたり失敗したりする（無料枠は約45秒に1枚まで）。プロンプトは英語の方が伝わりやすいよ。"
+  },
+  muse: {
+    endpoint: "https://api.meta.ai/v1/images/generations",
+    model: "muse-image-2.0",
+    note: "Muse（Meta）の画像生成だよ。dev.meta.ai でAPIキーを発行して下に入れてね。1枚あたり約$0.01の従量課金だよ。"
+  },
+  openai: {
+    endpoint: "https://api.openai.com/v1/images/generations",
+    model: "gpt-image-1",
+    note: "OpenAIの画像生成だよ。ChatGPTの月額契約とは別に、APIキーと従量課金が必要だよ（ChatGPT Plusに入っててもAPIは別料金）。"
+  },
+  custom: {
+    endpoint: "",
+    model: "",
+    note: "OpenAI互換の画像生成API（POST /v1/images/generations、Bearer認証）を自分で設定する形だよ。"
+  }
+};
+const savedApi = store.get("api", null);
+const apiCfg = savedApi && savedApi.preset ? savedApi
+  : savedApi && savedApi.key ? Object.assign({ preset: "custom" }, savedApi)
+  : { preset: "free", key: "", endpoint: PRESETS.free.endpoint, model: PRESETS.free.model };
+$("genPreset").value = apiCfg.preset;
 $("apiKey").value = apiCfg.key || "";
-$("apiEndpoint").value = apiCfg.endpoint;
-$("apiModel").value = apiCfg.model;
-$("apiSave").addEventListener("click", () => {
-  store.set("api", {
+$("apiEndpoint").value = apiCfg.endpoint || "";
+$("apiModel").value = apiCfg.model || "";
+function renderPresetNote() {
+  const p = PRESETS[$("genPreset").value];
+  $("presetNote").textContent = p ? p.note : "";
+  const free = $("genPreset").value === "free";
+  $("apiKey").disabled = free;
+  $("apiKey").placeholder = free ? "無料生成はキー不要" : "sk-...";
+}
+$("genPreset").addEventListener("change", () => {
+  const name = $("genPreset").value;
+  const p = PRESETS[name];
+  if (name !== "custom") { $("apiEndpoint").value = p.endpoint; $("apiModel").value = p.model; }
+  renderPresetNote();
+});
+renderPresetNote();
+function currentApiCfg() {
+  return {
+    preset: $("genPreset").value,
     key: $("apiKey").value.trim(),
     endpoint: $("apiEndpoint").value.trim(),
     model: $("apiModel").value.trim()
-  });
+  };
+}
+$("apiSave").addEventListener("click", () => {
+  store.set("api", currentApiCfg());
   say("画像生成の設定を保存したよ。");
   closeSheet("genSheet");
 });
 $("genBtn").addEventListener("click", () => openSheet("genSheet"));
+
+async function generateFree(prompt, size) {
+  const [w, h] = size.split("x").map(Number);
+  const url = "https://image.pollinations.ai/prompt/" + encodeURIComponent(prompt) +
+    "?width=" + w + "&height=" + h + "&seed=" + Math.floor(Math.random() * 1000000);
+  const res = await fetch(url);
+  const type = res.headers.get("content-type") || "";
+  if (!res.ok || !type.startsWith("image/")) {
+    let msg = "HTTP " + res.status;
+    try {
+      const j = await res.json();
+      if (j.error && j.error.message) msg = j.error.message;
+    } catch (e) {}
+    if (/FREE_LIMIT|45 seconds/.test(msg)) throw new Error("無料枠の制限中だよ。少し待ってからもう一度試してね");
+    throw new Error(msg);
+  }
+  const blob = await res.blob();
+  return await new Promise((resolve, reject) => {
+    const r = new FileReader();
+    r.onload = () => resolve(String(r.result));
+    r.onerror = reject;
+    r.readAsDataURL(blob);
+  });
+}
+async function generateWithKey(cfg, prompt, size) {
+  const res = await fetch(cfg.endpoint, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Authorization": "Bearer " + cfg.key },
+    body: JSON.stringify({ model: cfg.model, prompt, size, n: 1 })
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error((data.error && data.error.message) || ("HTTP " + res.status));
+  const item = data.data && data.data[0];
+  if (!item) throw new Error("画像が返ってこなかった");
+  if (item.b64_json) return "data:image/png;base64," + item.b64_json;
+  if (item.url) {
+    const blob = await (await fetch(item.url)).blob();
+    return await new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result));
+      r.onerror = reject;
+      r.readAsDataURL(blob);
+    });
+  }
+  throw new Error("画像データがなかった");
+}
 $("genRun").addEventListener("click", async () => {
-  const cfg = store.get("api", apiCfg);
+  const cfg = currentApiCfg();
+  store.set("api", cfg);
   const prompt = $("genPrompt").value.trim();
   const result = $("genResult");
-  if (!cfg.key) {
-    result.innerHTML = "<p class='note'>APIキーが未入力だよ。下の設定欄に自分のAPIキーを入れて保存してね。</p>";
-    return;
-  }
-  if (!prompt) {
-    result.innerHTML = "<p class='note'>どんな画像か書いてね。</p>";
+  if (!prompt) { result.innerHTML = "<p class='note'>どんな画像か書いてね。</p>"; return; }
+  if (cfg.preset !== "free" && !cfg.key) {
+    result.innerHTML = "<p class='note'>このサービスはAPIキーが必要だよ。下の設定欄に自分のAPIキーを入れてね。キーなしで試すなら「キーなし無料」を選んで。</p>";
     return;
   }
   const btn = $("genRun");
   btn.disabled = true;
-  btn.textContent = "生成中…";
+  btn.textContent = cfg.preset === "free" ? "生成中…（無料は少し遅いよ）" : "生成中…";
   result.innerHTML = "";
   playMotion("making", true);
   try {
-    const res = await fetch(cfg.endpoint, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": "Bearer " + cfg.key
-      },
-      body: JSON.stringify({
-        model: cfg.model,
-        prompt: prompt,
-        size: $("genSize").value,
-        n: 1
-      })
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      const msg = (data.error && data.error.message) || ("HTTP " + res.status);
-      throw new Error(msg);
-    }
-    const item = data.data && data.data[0];
-    if (!item) throw new Error("画像が返ってこなかった");
-    const src = item.b64_json ? "data:image/png;base64," + item.b64_json : item.url;
-    if (!src) throw new Error("画像データがなかった");
+    const src = cfg.preset === "free"
+      ? await generateFree(prompt, $("genSize").value)
+      : await generateWithKey(cfg, prompt, $("genSize").value);
     result.innerHTML = "<img alt='生成画像'><button class='primary' id='genSave'>端末に保存</button>";
     result.querySelector("img").src = src;
-    $("genSave").addEventListener("click", async () => {
-      try {
-        let b64 = item.b64_json;
-        if (!b64) {
-          const blob = await (await fetch(item.url)).blob();
-          b64 = await new Promise(resolve => {
-            const r = new FileReader();
-            r.onload = () => resolve(String(r.result).split(",")[1]);
-            r.readAsDataURL(blob);
-          });
-        }
-        if (window.AndroidBridge && AndroidBridge.saveImage) {
-          const out = AndroidBridge.saveImage(b64);
-          say(out.startsWith("ok") ? "画像を保存したよ。" : "保存できなかった：" + out);
-        } else {
-          say("この環境では保存できないよ。");
-        }
-      } catch (e) {
-        say("保存できなかった：" + e.message);
+    $("genSave").addEventListener("click", () => {
+      const b64 = src.split(",")[1];
+      if (window.AndroidBridge && AndroidBridge.saveImage) {
+        const out = AndroidBridge.saveImage(b64);
+        say(out.startsWith("ok") ? "画像を保存したよ。" : "保存できなかった：" + out);
+      } else {
+        say("この環境では保存できないよ。");
       }
     });
     say("できたよ、まこ。どう？");
   } catch (e) {
-    result.innerHTML = "<p class='note'>生成できなかった：" +
-      String(e.message).replace(/</g, "&lt;") +
-      "<br>キー・モデル名・エンドポイントが合ってるか確認してみて。</p>";
-    say("生成できなかったみたい。設定を見直してみて。");
+    result.innerHTML = "<p class='note'>生成できなかった：" + esc(e.message) +
+      (cfg.preset === "free" ? "<br>無料生成は混雑や制限で失敗することがあるよ。少し待って再試行してみて。" :
+        "<br>キー・モデル名・エンドポイントが合ってるか確認してみて。") + "</p>";
+    say("生成できなかったみたい。");
   } finally {
     btn.disabled = false;
     btn.textContent = "生成する";
