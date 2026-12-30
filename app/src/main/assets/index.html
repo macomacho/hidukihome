@@ -23,17 +23,41 @@
   #torii { position: absolute; bottom: 12%; left: 50%; transform: translateX(-50%); opacity: .14; pointer-events: none; }
   #hizuki { height: 96%; max-width: 92vw; object-fit: contain; mix-blend-mode: multiply; cursor: pointer; }
   #line {
-    position: absolute; top: 6px; left: 50%; transform: translateX(-50%);
-    background: rgba(255,255,255,.88); border: 1px solid #e2d4f5; border-radius: 16px;
-    padding: 8px 14px; font-size: 14px; max-width: 86vw; text-align: center;
-    box-shadow: 0 4px 18px rgba(120,90,180,.15);
+    position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
+    background: rgba(255,255,255,.94); border: 1.5px solid #d9c2f2; border-radius: 18px;
+    padding: 10px 16px; font-size: 15px; line-height: 1.6; width: max-content; max-width: 88vw;
+    max-height: 30vh; overflow-y: auto; text-align: left; white-space: pre-wrap; word-break: break-word;
+    box-shadow: 0 6px 22px rgba(120,90,180,.18); z-index: 3; cursor: pointer;
   }
+  #line::after {
+    content: ""; position: absolute; left: 50%; bottom: -9px; transform: translateX(-50%);
+    border: 5px solid transparent; border-top: 7px solid rgba(255,255,255,.94); border-bottom: none;
+    filter: drop-shadow(0 2px 1px rgba(180,150,220,.45));
+  }
+  #line.expanded { max-height: 62vh; }
+  #line.pop { animation: bubblePop .35s ease; }
+  @keyframes bubblePop {
+    0% { transform: translateX(-50%) scale(.92); opacity: .4; }
+    60% { transform: translateX(-50%) scale(1.03); opacity: 1; }
+    100% { transform: translateX(-50%) scale(1); }
+  }
+  #line .dots::after { content: ""; animation: dots 1.2s steps(4) infinite; }
+  @keyframes dots { 0% { content: ""; } 25% { content: "・"; } 50% { content: "・・"; } 75% { content: "・・・"; } }
+  #myBubble {
+    position: absolute; right: 12px; bottom: 34px; z-index: 3; display: none;
+    background: linear-gradient(135deg, #c9a3ec, #9a6bc0); color: #fff;
+    border-radius: 16px 16px 4px 16px; padding: 8px 13px; font-size: 13.5px; line-height: 1.5;
+    max-width: 68vw; max-height: 18vh; overflow-y: auto; white-space: pre-wrap; word-break: break-word;
+    box-shadow: 0 5px 16px rgba(120,90,180,.28);
+  }
+  #myBubble.show { display: block; animation: myPop .3s ease; }
+  @keyframes myPop { 0% { transform: translateY(8px) scale(.94); opacity: 0; } 100% { transform: none; opacity: 1; } }
   #affection { position: absolute; left: 16px; bottom: 10px; font-size: 12px; color: #8a5aa8; }
   #learnBadge { position: absolute; right: 16px; bottom: 10px; font-size: 12px; color: #8a5aa8; }
   nav { display: flex; gap: 8px; padding: 8px 14px; }
   nav button {
     flex: 1; padding: 10px 0; border-radius: 14px; border: 1px solid #e2d4f5;
-    background: rgba(255,255,255,.85); color: #5b4a7a; font-size: 14px;
+    background: rgba(255,255,255,.85); color: #5b4a7a; font-size: 13px; white-space: nowrap;
   }
   nav button:active { background: #efe4fd; }
   #chatbar { display: flex; gap: 8px; padding: 4px 14px calc(12px + env(safe-area-inset-bottom)); }
@@ -75,7 +99,9 @@
   .primary:disabled { opacity: .55; }
   .note { font-size: 12px; color: #7a6f96; line-height: 1.6; margin-top: 10px; }
   #genResult img { width: 100%; border-radius: 14px; margin-top: 14px; }
-  #chatLog { max-height: 38vh; overflow-y: auto; margin-bottom: 6px; }
+  #chatLog { max-height: 68vh; overflow-y: auto; margin-bottom: 6px; }
+  .msgTime { font-size: 10.5px; color: #a293c4; margin: 8px 2px 0; }
+  .msgTime.me { text-align: right; }
   .msg { margin: 6px 0; padding: 9px 13px; border-radius: 16px; font-size: 14px; line-height: 1.55; max-width: 88%; }
   .msg.me { background: #efe4fd; margin-left: auto; }
   .msg.her { background: #fff; border: 1px solid #e2d4f5; }
@@ -103,7 +129,8 @@
         <rect x="141" y="26" width="18" height="40"/>
       </g>
     </svg>
-    <div id="line">おかえり、まこ。</div>
+    <div id="line" title="タップで大きく表示">おかえり、まこ。</div>
+    <div id="myBubble"></div>
     <video id="hizuki" src="media/waking.mp4" playsinline muted></video>
     <div id="affection"></div>
     <div id="learnBadge"></div>
@@ -114,6 +141,7 @@
     <button id="genBtn">画像生成</button>
     <button id="learnBtn">緋月の学習</button>
     <button id="aiBtn">会話AI</button>
+    <button id="logBtn">会話ログ</button>
   </nav>
 
   <div id="chatbar">
@@ -212,12 +240,12 @@
   </div>
 </div>
 
-<div class="sheet" id="chatSheet">
+<div class="sheet" id="logSheet">
   <div class="panel">
-    <button class="close" data-close="chatSheet">×</button>
-    <h2>緋月との会話</h2>
+    <button class="close" data-close="logSheet">×</button>
+    <h2>会話ログ</h2>
     <div id="chatLog"></div>
-    <p class="note">下の入力欄からそのまま話せるよ。閉じても履歴と学習は残る。</p>
+    <p class="note">まこと緋月の会話の記録だよ（直近100件まで端末内に保存）。普段の会話はホーム画面の吹き出しでそのままできるよ。</p>
   </div>
 </div>
 
@@ -264,7 +292,7 @@ function playMotion(name, loop, thenIdle) {
 function resetIdleTimer() {
   clearTimeout(idleTimer);
   idleTimer = setTimeout(() => {
-    if (!video.src.includes("working")) {
+    if (!video.src.includes("working") && !$("myBubble").classList.contains("show")) {
       playMotion("working", true);
       say("ちょっと作業してるね。");
     }
@@ -277,7 +305,56 @@ function renderBadges() {
   const turns = store.get("turns", 0);
   $("learnBadge").textContent = "学習 Lv." + (1 + Math.floor(mem.length / 5)) + "（会話 " + turns + " 回）";
 }
-function say(text) { $("line").textContent = text; }
+let typeTimer = null;
+function bubblePop() {
+  const el = $("line");
+  el.classList.remove("pop"); void el.offsetWidth; el.classList.add("pop");
+}
+function say(text) {
+  clearInterval(typeTimer);
+  const el = $("line");
+  el.textContent = text;
+  el.scrollTop = 0;
+  bubblePop();
+}
+function sayThinking(text) {
+  clearInterval(typeTimer);
+  const el = $("line");
+  el.innerHTML = "";
+  el.appendChild(document.createTextNode(text.replace(/…+$/, "")));
+  const d = document.createElement("span"); d.className = "dots"; el.appendChild(d);
+  el.scrollTop = 0;
+  bubblePop();
+}
+/* 返答を吹き出しに少しずつ出して、話している感じにする */
+function sayTalking(text) {
+  return new Promise(resolve => {
+    clearInterval(typeTimer);
+    const el = $("line");
+    el.textContent = "";
+    bubblePop();
+    const step = Math.max(1, Math.ceil(text.length / 90));
+    let i = 0;
+    typeTimer = setInterval(() => {
+      i = Math.min(text.length, i + step);
+      el.textContent = text.slice(0, i);
+      el.scrollTop = el.scrollHeight;
+      if (i >= text.length) { clearInterval(typeTimer); el.scrollTop = 0; resolve(); }
+    }, 24);
+  });
+}
+let myBubbleTimer = null;
+function showMyBubble(text) {
+  const el = $("myBubble");
+  el.textContent = text;
+  el.classList.remove("show"); void el.offsetWidth; el.classList.add("show");
+  el.scrollTop = el.scrollHeight;
+  clearTimeout(myBubbleTimer);
+}
+function fadeMyBubbleLater() {
+  clearTimeout(myBubbleTimer);
+  myBubbleTimer = setTimeout(() => $("myBubble").classList.remove("show"), 9000);
+}
 video.addEventListener("click", () => {
   affection++; store.set("affection", affection); renderBadges();
   playMotion("milestone", false, true);
@@ -632,7 +709,7 @@ async function think(rawText, pre) {
     reason = "まこの好きなものと、よく話す話題を混ぜたんだ";
   } else if (wantsSearch(t, a)) {
     const query = extractSearchQuery(t) || a.topic;
-    say(pick(["調べてみるね…", "ちょっと検索してくる…", "「" + query + "」だね、調べるよ…"], seed));
+    sayThinking(pick(["調べてみるね…", "ちょっと検索してくる…", "「" + query + "」だね、調べるよ…"], seed));
     try {
       const hit = pre && pre.searched ? pre.searchHit : await searchWeb(query);
       if (hit) {
@@ -712,10 +789,26 @@ async function think(rawText, pre) {
   return answer;
 }
 
+function fmtTime(ts) {
+  if (!ts) return "";
+  const d = new Date(ts), now = new Date();
+  const hm = String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+  const sameDay = d.toDateString() === now.toDateString();
+  return sameDay ? hm : (d.getMonth() + 1) + "/" + d.getDate() + " " + hm;
+}
 function renderLog() {
-  $("chatLog").innerHTML = history.slice(-40).map(m =>
-    "<div class='msg " + (m.who === "me" ? "me" : "her") + "'>" + esc(m.text) + "</div>").join("");
-  $("chatLog").scrollTop = $("chatLog").scrollHeight;
+  const el = $("chatLog");
+  if (!history.length) {
+    el.innerHTML = "<p class='note'>まだ会話の記録はないよ。下の入力欄から話しかけてね。</p>";
+    return;
+  }
+  el.innerHTML = history.map(m => {
+    const t = fmtTime(m.ts);
+    const who = m.who === "me" ? "まこ" : "緋月";
+    return (t ? "<div class='msgTime " + (m.who === "me" ? "me" : "") + "'>" + who + "　" + t + "</div>" : "") +
+      "<div class='msg " + (m.who === "me" ? "me" : "her") + "'>" + esc(m.text) + "</div>";
+  }).join("");
+  el.scrollTop = el.scrollHeight;
 }
 const THINKING = ["文脈を思い出してる…", "ちょっと考えてる…", "まこの言葉、受け取った…", "どう答えようか考えてる…"];
 async function sendChat() {
@@ -727,10 +820,10 @@ async function sendChat() {
   busy = true;
   $("sendBtn").disabled = true;
   turns++;
-  history.push({ who: "me", text });
-  renderLog();
+  history.push({ who: "me", text, ts: Date.now() });
+  showMyBubble(text);
   const a0 = analyze(text);
-  say(wantsSearch(text, a0) ? "調べてみるね…" : pick(THINKING, hashStr(text) + turns));
+  sayThinking(wantsSearch(text, a0) ? "調べてみるね…" : pick(THINKING, hashStr(text) + turns));
   playMotion("working", true);
   const started = Date.now();
   let answer;
@@ -741,11 +834,13 @@ async function sendChat() {
   }
   const wait = Math.min(1400, 450 + text.length * 18) - (Date.now() - started);
   if (wait > 0) await new Promise(r => setTimeout(r, wait));
-  history.push({ who: "her", text: answer });
+  history.push({ who: "her", text: answer, ts: Date.now() });
   history = history.slice(-100);
   saveChatState();
-  say(answer);
-  renderLog(); renderBadges();
+  playMotion("making", true);
+  await sayTalking(answer);
+  renderBadges();
+  fadeMyBubbleLater();
   playMotion("idle", true);
   resetIdleTimer();
   busy = false;
@@ -753,8 +848,8 @@ async function sendChat() {
 }
 $("sendBtn").addEventListener("click", sendChat);
 $("chatInput").addEventListener("keydown", e => { if (e.key === "Enter") sendChat(); });
-$("line").addEventListener("click", () => { renderLog(); openSheet("chatSheet"); });
-renderLog();
+$("line").addEventListener("click", () => $("line").classList.toggle("expanded"));
+$("logBtn").addEventListener("click", () => { renderLog(); openSheet("logSheet"); });
 
 
 /* ---------- chat AI: LLM presets + learning injection ---------- */
@@ -926,7 +1021,7 @@ async function replyWithLLM(text, a0) {
     { role: "user", content: text }
   ];
   try {
-    say(pick(["考えてるよ、まこ…", "うん、ちょっと待ってね…", "まこの言葉、受け取った…"], hashStr(text) + turns));
+    sayThinking(pick(["考えてるよ、まこ…", "うん、ちょっと待ってね…", "まこの言葉、受け取った…"], hashStr(text) + turns));
     const answer = await callLLM(cfg, messages);
     ctx.topic = a0.topic || ctx.topic;
     ctx.lastUser = text;
